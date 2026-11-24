@@ -1,0 +1,1 @@
+- Asked: Create AGENTS.md at the top level with the two specified lines, then commit, without building anything else. Changed: Added AGENTS.md and this prompts.md entry. Worked: yes.
