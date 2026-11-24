@@ -1,1 +1,2 @@
 - Asked: Create AGENTS.md at the top level with the two specified lines, then commit, without building anything else. Changed: Added AGENTS.md and this prompts.md entry. Worked: yes.
+- Asked: Update spec.md to describe a Python desktop app using Tkinter. Changed: Replaced and expanded the specification with Python/Tkinter platform, application structure, Canvas widgets, controls, event-loop behavior, validation, and desktop out-of-scope details; did not build an app. Worked: yes.
