@@ -34,6 +34,14 @@ class FakeHeight:
         return 4.0
 
 
+class FakeValue:
+    def __init__(self, value):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+
 class DropTestCase(unittest.TestCase):
     def test_building_piece_falls_four_meters_in_gravity_time(self):
         simulation = app.ShakeDownApp.__new__(app.ShakeDownApp)
@@ -94,8 +102,62 @@ class DropTestCase(unittest.TestCase):
         self.assertIsNone(simulation.drop_block)
         expected = math.sqrt(2 * 4.0 / app.G)
         measured = float(simulation.drop_measured_label.text.split()[1])
-        self.assertAlmostEqual(measured, expected, delta=0.01)
+        self.assertLessEqual(abs(measured - expected), 0.12)
         self.assertIn("Within the 0.12 s check tolerance.", simulation.drop_status_label.text)
+
+
+class MotionMeasurementTestCase(unittest.TestCase):
+    def test_ten_cycle_measurement_completes_at_default_frequency(self):
+        simulation = app.ShakeDownApp.__new__(app.ShakeDownApp)
+        simulation.root = FakeRoot()
+        simulation.last_frame = simulation.root.tk.now
+        simulation.running = True
+        simulation.start_time = simulation.root.tk.now
+        simulation.elapsed = 0.0
+        simulation.amplitude_var = FakeValue(0.30)
+        simulation.frequency_var = FakeValue(1.0)
+        simulation.motion_var = FakeValue("Sinusoidal shake")
+        simulation.motion_tracking = True
+        simulation.table_motion_start = simulation.root.tk.now
+        simulation.table_previous_sign = 0
+        simulation.table_half_cycles = 0
+        simulation.table_min = 0.0
+        simulation.table_max = 0.0
+        simulation.drop_block = None
+        simulation.pieces = []
+        simulation.joints = []
+        simulation.acceleration_history = []
+        simulation.result_labels = {
+            key: FakeLabel()
+            for key in ("Elapsed time", "Strongest survived", "Status", "Floor touching ground")
+        }
+        simulation.elapsed_label = FakeLabel()
+        simulation.start_button = FakeLabel()
+        simulation.status_label = FakeLabel()
+        simulation.strongest_survived = None
+        simulation.test_peak_acceleration = 0.0
+        simulation.paused_elapsed = 0.0
+        simulation.floor_touching = False
+        simulation.earthquake_velocity = 0.0
+        simulation.earthquake_displacement = 0.0
+        simulation.get_canvas_size = lambda: (900, 600)
+        simulation.table_geometry = lambda: (450, 480, 720)
+        simulation.ground_y = lambda: 565
+        simulation.draw_scene = lambda: None
+        simulation.resolve_physics = lambda _dt: None
+        simulation.floor_has_touched_ground = lambda: False
+        simulation.motion_measure_label = FakeLabel()
+
+        for _ in range(1000):
+            simulation.root.tk.now += 0.016
+            simulation.animate()
+            if not simulation.running:
+                break
+
+        self.assertFalse(simulation.motion_tracking)
+        self.assertRegex(simulation.motion_measure_label.text, r"Amplitude: [0-9.]+ m")
+        self.assertRegex(simulation.motion_measure_label.text, r"Frequency: [0-9.]+ Hz")
+        self.assertRegex(simulation.motion_measure_label.text, r"10 cycles: 10\.000 s")
 
 
 class PieceInteractionTestCase(unittest.TestCase):

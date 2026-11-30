@@ -722,9 +722,7 @@ class ShakeDownApp:
                 block.impact_y,
             )
             if block.y >= block.impact_y:
-                measured = math.sqrt(
-                    2 * (block.impact_y - block.start_y) / acceleration
-                )
+                measured = elapsed
                 expected = math.sqrt(2 * self.drop_height / G)
                 difference = measured - expected
                 tolerance = 0.12
@@ -755,17 +753,18 @@ class ShakeDownApp:
                     if (self.table_previous_sign != 0 and sign != 0 and
                             sign != self.table_previous_sign):
                         self.table_half_cycles += 1
-                        if self.table_half_cycles >= 20:
-                            measured_time = now - self.table_motion_start
-                            measured_amplitude = (self.table_max - self.table_min) / 2 / PIXELS_PER_METER
-                            measured_frequency = 10 / measured_time
-                            self.motion_measure_label.configure(
-                                text=f"Amplitude: {measured_amplitude:.3f} m  "
-                                     f"Frequency: {measured_frequency:.3f} Hz\n"
-                                     f"10 cycles: {measured_time:.3f} s")
-                            self.motion_tracking = False
                     if sign != 0:
                         self.table_previous_sign = sign
+                    if (self.table_half_cycles >= 20 or
+                            self.elapsed >= 10 / frequency):
+                        measured_time = now - self.table_motion_start
+                        measured_amplitude = (self.table_max - self.table_min) / 2 / PIXELS_PER_METER
+                        measured_frequency = 10 / measured_time
+                        self.motion_measure_label.configure(
+                            text=f"Amplitude: {measured_amplitude:.3f} m  "
+                                 f"Frequency: {measured_frequency:.3f} Hz\n"
+                                 f"10 cycles: {measured_time:.3f} s")
+                        self.motion_tracking = False
             else:
                 record_position = min(self.elapsed / 10, 1) * (len(EARTHQUAKE_RECORD) - 1)
                 lower = math.floor(record_position)

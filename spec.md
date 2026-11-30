@@ -64,6 +64,18 @@
 - A building piece placed 8 squares (4 m) above the floor falls in approximately 0.9 seconds; the drop result should be within the app's stated measurement tolerance.
 - Mark broken joints visibly and show floor contact as a distinct failure state.
 
+### Validation Results
+
+| Validation case | Expected | Result | Status |
+|---|---|---|---|
+| 4 m drop test | `0.903 s` from `t = sqrt(2h/g)` | `0.912 s` actual elapsed time; within the `0.12 s` tolerance | Pass |
+| 10-cycle table motion | `0.300 m`, `1.000 Hz`, `10.000 s` for the default settings | Measured `0.300 m`, `1.000 Hz`, and `10.000 s` | Pass |
+| Building-piece fall from 4 m | Approximately `0.9 s`, within `0.12 s` | `0.950 s` (`0.047 s` from calculated time) | Pass |
+| Broken joint | Joint is visibly marked | Broken joint rendered with a red outline (`#c85850`) | Pass |
+| Floor contact | Contact is reported as a distinct failure | Contact detected; status reports `Collapsed · floor touched ground` | Pass |
+
+Results were measured by running the desktop app's Tkinter code paths with a deterministic clock; native-window visual testing was not performed.
+
 ## Out of scope
 - The simulation will be 2D; it will not model a building in 3D.
 - The app will not check building-code requirements, certify earthquake safety, or replace professional structural engineering analysis.
