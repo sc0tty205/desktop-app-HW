@@ -1,5 +1,6 @@
 import math
 import unittest
+from types import SimpleNamespace
 
 import app
 
@@ -95,6 +96,40 @@ class DropTestCase(unittest.TestCase):
         measured = float(simulation.drop_measured_label.text.split()[1])
         self.assertAlmostEqual(measured, expected, delta=0.01)
         self.assertIn("Within the 0.12 s check tolerance.", simulation.drop_status_label.text)
+
+
+class PieceInteractionTestCase(unittest.TestCase):
+    def make_simulation(self):
+        simulation = app.ShakeDownApp.__new__(app.ShakeDownApp)
+        piece = app.Piece("beam", 300, 200)
+        simulation.running = False
+        simulation.pieces = [piece]
+        simulation.dragging = None
+        simulation.drag_offset = (0.0, 0.0)
+        simulation.drag_start_position = (0.0, 0.0)
+        simulation.drag_moved = False
+        simulation.table_geometry = lambda: (400, 400, 300)
+        simulation.rebuild_joints = lambda: None
+        simulation.draw_scene = lambda: None
+        simulation.update_inventory = lambda: None
+        return simulation, piece
+
+    def test_dragging_piece_keeps_it_and_updates_its_position(self):
+        simulation, piece = self.make_simulation()
+        simulation.on_canvas_click(SimpleNamespace(x=300, y=200))
+        simulation.on_canvas_drag(SimpleNamespace(x=350, y=250))
+        simulation.on_canvas_release(SimpleNamespace(x=350, y=250))
+
+        self.assertIn(piece, simulation.pieces)
+        self.assertEqual((piece.x, piece.y), (350, 250))
+
+    def test_clicking_piece_without_drag_still_removes_it(self):
+        simulation, piece = self.make_simulation()
+        event = SimpleNamespace(x=300, y=200)
+        simulation.on_canvas_click(event)
+        simulation.on_canvas_release(event)
+
+        self.assertNotIn(piece, simulation.pieces)
 
 
 if __name__ == "__main__":

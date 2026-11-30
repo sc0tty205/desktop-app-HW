@@ -78,6 +78,8 @@ class ShakeDownApp:
         self.running = False
         self.dragging: Optional[Piece] = None
         self.drag_offset = (0.0, 0.0)
+        self.drag_start_position = (0.0, 0.0)
+        self.drag_moved = False
         self.start_time = 0.0
         self.elapsed = 0.0
         self.paused_elapsed = 0.0
@@ -385,10 +387,10 @@ class ShakeDownApp:
             return
         piece = self.find_piece_at(event.x, event.y)
         if piece:
-            self.pieces.remove(piece)
-            self.rebuild_joints()
-            self.draw_scene()
-            self.update_inventory()
+            self.dragging = piece
+            self.drag_offset = (event.x - piece.x, event.y - piece.y)
+            self.drag_start_position = (event.x, event.y)
+            self.drag_moved = False
             return
 
         if not self.selected_kind:
@@ -440,6 +442,8 @@ class ShakeDownApp:
     def piece_overlaps(self, candidate):
         first = self.piece_bounds(candidate)
         for piece in self.pieces:
+            if piece is candidate:
+                continue
             second = self.piece_bounds(piece)
             if (first[0] < second[2] and first[2] > second[0] and
                     first[1] < second[3] and first[3] > second[1]):
@@ -447,35 +451,44 @@ class ShakeDownApp:
         return False
 
     def on_canvas_drag(self, event):
-        if self.running:
+        if self.running or not self.dragging:
             return
-        piece = self.find_piece_at(event.x - self.drag_offset[0],
-                                   event.y - self.drag_offset[1])
-        if not piece:
-            piece = self.find_piece_at(event.x, event.y)
-        if piece:
-            if self.dragging is None:
-                self.dragging = piece
-                self.drag_offset = (event.x - piece.x, event.y - piece.y)
-            table_x, table_y, table_width = self.table_geometry()
-            details = PIECE_TYPES[piece.kind]
-            left = table_x - table_width / 2
-            right = table_x + table_width / 2
-            x = max(left + details["width"] / 2,
-                    min(right - details["width"] / 2, event.x - self.drag_offset[0]))
-            y = max(36 + details["height"] / 2,
-                    min(table_y - details["height"] / 2, event.y - self.drag_offset[1]))
-            old_x, old_y = piece.x, piece.y
-            piece.x, piece.y = x, y
-            if self.piece_overlaps(piece):
-                piece.x, piece.y = old_x, old_y
-            self.draw_scene()
+        piece = self.dragging
+        if math.hypot(
+            event.x - self.drag_start_position[0],
+            event.y - self.drag_start_position[1],
+        ) >= 3:
+            self.drag_moved = True
+        table_x, table_y, table_width = self.table_geometry()
+        details = PIECE_TYPES[piece.kind]
+        left = table_x - table_width / 2
+        right = table_x + table_width / 2
+        x = max(left + details["width"] / 2,
+                min(right - details["width"] / 2, event.x - self.drag_offset[0]))
+        y = max(36 + details["height"] / 2,
+                min(table_y - details["height"] / 2, event.y - self.drag_offset[1]))
+        old_x, old_y = piece.x, piece.y
+        piece.x, piece.y = x, y
+        if self.piece_overlaps(piece):
+            piece.x, piece.y = old_x, old_y
+        self.draw_scene()
 
     def on_canvas_release(self, event):
         if self.dragging:
+            if math.hypot(
+                event.x - self.drag_start_position[0],
+                event.y - self.drag_start_position[1],
+            ) >= 3:
+                self.drag_moved = True
+            if not self.drag_moved and self.dragging in self.pieces:
+                self.pieces.remove(self.dragging)
             self.dragging = None
             self.drag_offset = (0.0, 0.0)
+            self.drag_start_position = (0.0, 0.0)
+            self.drag_moved = False
             self.rebuild_joints()
+            self.draw_scene()
+            self.update_inventory()
 
     def rebuild_joints(self):
         self.joints = []
