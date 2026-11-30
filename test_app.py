@@ -34,6 +34,37 @@ class FakeHeight:
 
 
 class DropTestCase(unittest.TestCase):
+    def test_building_piece_falls_four_meters_in_gravity_time(self):
+        simulation = app.ShakeDownApp.__new__(app.ShakeDownApp)
+        ground_y = 500
+        simulation.ground_y = lambda: ground_y
+        simulation.table_geometry = lambda: (450, 1000, 1000)
+        piece = app.Piece(
+            "mass",
+            300,
+            ground_y - 8 - app.PIECE_TYPES["mass"]["height"] / 2 - 4 * app.PIXELS_PER_METER,
+            dynamic=True,
+        )
+        simulation.pieces = [piece]
+        simulation.joints = []
+        dt = 1 / 60
+        peak_speed = 0.0
+
+        for step in range(120):
+            piece.vy += app.G * app.PIXELS_PER_METER * dt
+            piece.y += piece.vy * dt
+            peak_speed = max(peak_speed, math.hypot(piece.vx, piece.vy))
+            simulation.resolve_physics(dt)
+            if simulation.piece_bounds(piece)[3] >= ground_y - 8:
+                elapsed = (step + 1) * dt
+                break
+        else:
+            self.fail("Building piece did not reach the ground")
+
+        expected = math.sqrt(2 * 4.0 / app.G)
+        self.assertAlmostEqual(elapsed, expected, delta=0.12)
+        self.assertGreater(peak_speed, 20)
+
     def test_four_meter_drop_matches_gravity_with_slow_frames(self):
         simulation = app.ShakeDownApp.__new__(app.ShakeDownApp)
         simulation.root = FakeRoot()

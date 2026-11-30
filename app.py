@@ -9,6 +9,7 @@ G = 9.81
 GRID_SPACING = 20
 METERS_PER_GRID_SQUARE = 0.5
 PIXELS_PER_METER = GRID_SPACING / METERS_PER_GRID_SQUARE
+MAX_PIECE_SPEED_METERS_PER_SECOND = 20
 EARTHQUAKE_RECORD = [
     0.00, 0.08, 0.16, 0.31, 0.48, 0.62, 0.74, 0.82,
     0.71, 0.55, 0.38, 0.21, -0.04, -0.29, -0.51, -0.68,
@@ -817,9 +818,10 @@ class ShakeDownApp:
             piece.vx *= 0.995
             piece.vy *= 0.995
             speed = math.hypot(piece.vx, piece.vy)
-            if speed > 20:
-                piece.vx *= 20 / speed
-                piece.vy *= 20 / speed
+            max_speed = MAX_PIECE_SPEED_METERS_PER_SECOND * PIXELS_PER_METER
+            if speed > max_speed:
+                piece.vx *= max_speed / speed
+                piece.vy *= max_speed / speed
 
         for i, first in enumerate(self.pieces):
             for second in self.pieces[i + 1:]:
