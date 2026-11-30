@@ -1,6 +1,10 @@
+import csv
 import math
+import tempfile
 import unittest
+import zipfile
 from types import SimpleNamespace
+from xml.etree import ElementTree as ET
 
 import app
 
@@ -27,6 +31,9 @@ class FakeLabel:
 
     def configure(self, **kwargs):
         self.text = kwargs.get("text", self.text)
+
+    def cget(self, key):
+        return self.text if key == "text" else None
 
 
 class FakeHeight:
@@ -192,6 +199,112 @@ class PieceInteractionTestCase(unittest.TestCase):
         simulation.on_canvas_release(event)
 
         self.assertNotIn(piece, simulation.pieces)
+
+
+class FileFeatureTestCase(unittest.TestCase):
+    def test_project_data_round_trips_piece_positions_and_settings(self):
+        source_piece = app.Piece("beam", 320.0, 180.0, angle=12.5)
+        data = app.make_project_data(
+            [source_piece], 0.45, 1.7, "Sinusoidal shake", 3.25
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = f"{directory}/project.json"
+            app.write_project_file(path, data)
+            pieces, settings = app.read_project_file(path)
+
+        self.assertEqual(len(pieces), 1)
+        self.assertEqual(
+            (pieces[0].kind, pieces[0].x, pieces[0].y, pieces[0].angle),
+            ("beam", 320.0, 180.0, 12.5),
+        )
+        self.assertEqual(pieces[0].original_position, (320.0, 180.0, 12.5))
+        self.assertEqual(settings, {
+            "amplitude": 0.45,
+            "frequency": 1.7,
+            "motion_mode": "Sinusoidal shake",
+            "drop_height": 3.25,
+        })
+
+    def test_project_data_rejects_invalid_piece_and_settings(self):
+        data = app.make_project_data([], 0.3, 1.0, "Sinusoidal shake", 2.0)
+        data["pieces"] = [{"kind": "unknown", "x": 0, "y": 0, "angle": 0}]
+
+        with self.assertRaisesRegex(ValueError, "unsupported type"):
+            app.parse_project_data(data)
+
+        data["pieces"] = []
+        data["settings"]["frequency"] = 0
+        with self.assertRaisesRegex(ValueError, "supported range"):
+            app.parse_project_data(data)
+
+    def test_csv_export_writes_unicode_and_numeric_values(self):
+        rows = [["Field", "Value"], ["Status", "Floor touched · Yes"], ["Count", 3]]
+        with tempfile.TemporaryDirectory() as directory:
+            path = f"{directory}/results.csv"
+            app.write_csv_file(path, rows)
+
+            with open(path, encoding="utf-8-sig", newline="") as exported:
+                self.assertEqual(list(csv.reader(exported)), [
+                    ["Field", "Value"],
+                    ["Status", "Floor touched · Yes"],
+                    ["Count", "3"],
+                ])
+
+    def test_excel_export_is_a_valid_workbook_with_result_cells(self):
+        rows = [["Field", "Value"], ["Status", "Collapsed · <floor>"], ["Count", 3]]
+        with tempfile.TemporaryDirectory() as directory:
+            path = f"{directory}/results.xlsx"
+            app.write_xlsx_file(path, rows)
+
+            with zipfile.ZipFile(path) as workbook:
+                self.assertIsNone(workbook.testzip())
+                workbook_xml = ET.fromstring(workbook.read("xl/workbook.xml"))
+                namespace = {"sheet": app.SPREADSHEET_NS}
+                self.assertEqual(
+                    workbook_xml.find("sheet:sheets/sheet:sheet", namespace).get("name"),
+                    "Results",
+                )
+                sheet = ET.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+                cells = {
+                    cell.get("r"): "".join(cell.itertext())
+                    for cell in sheet.findall(".//sheet:c", namespace)
+                }
+                self.assertIn("Collapsed · <floor>", cells["B2"])
+                self.assertEqual(cells["B3"], "3")
+
+    def test_result_export_includes_current_project_and_test_values(self):
+        simulation = app.ShakeDownApp.__new__(app.ShakeDownApp)
+        simulation.pieces = [app.Piece("beam", 200, 200), app.Piece("mass", 200, 160)]
+        simulation.motion_var = FakeValue("Sinusoidal shake")
+        simulation.amplitude_var = FakeValue(0.3)
+        simulation.frequency_var = FakeValue(1.0)
+        simulation.drop_height_var = FakeValue(4.0)
+        simulation.result_labels = {"Status": FakeLabel()}
+        simulation.result_labels["Status"].text = "Survived 10 seconds"
+        simulation.drop_status_label = FakeLabel()
+        simulation.drop_status_label.text = "Within tolerance"
+        simulation.elapsed = 10.0
+        simulation.strongest_survived = 5.2
+        simulation.broken_joint_count = 1
+        simulation.floor_touching = False
+        simulation.last_drop_height = 4.0
+        simulation.drop_measured_time = 0.912
+        simulation.motion_measurement = {
+            "amplitude": 0.3,
+            "frequency": 1.0,
+            "duration": 10.0,
+        }
+
+        rows = simulation.get_export_rows()
+        values = {(row[0], row[1]): row[2] for row in rows[1:]}
+
+        self.assertEqual(values[("Project", "Total cost")], 65)
+        self.assertEqual(values[("Project", "Piece inventory")], "Beam: 1, Floor mass: 1")
+        self.assertEqual(values[("Test results", "Status")], "Survived 10 seconds")
+        self.assertEqual(values[("Test results", "Broken joints")], 1)
+        self.assertAlmostEqual(values[("Drop validation", "Measured fall time")], 0.912)
+        self.assertAlmostEqual(values[("Motion validation", "Measured frequency")], 1.0)
 
 
 if __name__ == "__main__":

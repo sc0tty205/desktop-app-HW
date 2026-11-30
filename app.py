@@ -1,8 +1,13 @@
+import csv
+import json
 import math
 import tkinter as tk
+import zipfile
 from dataclasses import dataclass, field
-from tkinter import ttk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 from typing import Optional
+from xml.etree import ElementTree as ET
 
 
 G = 9.81
@@ -32,6 +37,205 @@ PIECE_TYPES = {
     "mass": {"name": "Floor mass", "price": 25, "width": 48, "height": 30,
              "strength": math.inf, "color": "#647789", "detail": "20 kg"},
 }
+
+PROJECT_FORMAT = "earthquake-shake-down"
+PROJECT_VERSION = 1
+MOTION_MODES = ("Sinusoidal shake", "Wasatch Front earthquake record")
+SPREADSHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+OFFICE_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+PACKAGE_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+CONTENT_TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+
+
+def make_project_data(pieces, amplitude, frequency, motion_mode, drop_height):
+    return {
+        "format": PROJECT_FORMAT,
+        "version": PROJECT_VERSION,
+        "settings": {
+            "amplitude": amplitude,
+            "frequency": frequency,
+            "motion_mode": motion_mode,
+            "drop_height": drop_height,
+        },
+        "pieces": [
+            {"kind": piece.kind, "x": piece.x, "y": piece.y, "angle": piece.angle}
+            for piece in pieces
+        ],
+    }
+
+
+def parse_project_data(data):
+    if not isinstance(data, dict):
+        raise ValueError("Project data must be a JSON object.")
+    version = data.get("version")
+    if (data.get("format") != PROJECT_FORMAT or isinstance(version, bool) or
+            not isinstance(version, int) or version != PROJECT_VERSION):
+        raise ValueError("This project format or version is not supported.")
+
+    settings = data.get("settings")
+    if not isinstance(settings, dict):
+        raise ValueError("Project settings are missing or invalid.")
+
+    def finite_number(value, description):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{description} must be a number.")
+        try:
+            number = float(value)
+        except OverflowError as error:
+            raise ValueError(f"{description} must be finite.") from error
+        if not math.isfinite(number):
+            raise ValueError(f"{description} must be finite.")
+        return number
+
+    def number_setting(name, minimum, maximum):
+        value = settings.get(name)
+        number = finite_number(value, f"Project setting '{name}'")
+        if not minimum <= number <= maximum:
+            raise ValueError(f"Project setting '{name}' is outside its supported range.")
+        return number
+
+    amplitude = number_setting("amplitude", 0.05, 1.0)
+    frequency = number_setting("frequency", 0.1, 5.0)
+    drop_height = number_setting("drop_height", 0.25, 5.0)
+    motion_mode = settings.get("motion_mode")
+    if not isinstance(motion_mode, str) or motion_mode not in MOTION_MODES:
+        raise ValueError("Project motion mode is not supported.")
+
+    serialized_pieces = data.get("pieces")
+    if not isinstance(serialized_pieces, list):
+        raise ValueError("Project pieces must be a list.")
+    pieces = []
+    for index, serialized_piece in enumerate(serialized_pieces, start=1):
+        if not isinstance(serialized_piece, dict):
+            raise ValueError(f"Project piece {index} is invalid.")
+        kind = serialized_piece.get("kind")
+        if not isinstance(kind, str) or kind not in PIECE_TYPES:
+            raise ValueError(f"Project piece {index} has an unsupported type.")
+        coordinates = []
+        for coordinate in ("x", "y", "angle"):
+            description = f"Project piece {index} has an invalid {coordinate}"
+            coordinates.append(finite_number(serialized_piece.get(coordinate), description))
+        piece = Piece(kind, coordinates[0], coordinates[1], angle=coordinates[2])
+        piece.original_position = (piece.x, piece.y, piece.angle)
+        pieces.append(piece)
+
+    return pieces, {
+        "amplitude": amplitude,
+        "frequency": frequency,
+        "motion_mode": motion_mode,
+        "drop_height": drop_height,
+    }
+
+
+def write_project_file(path, data):
+    with open(path, "w", encoding="utf-8") as project_file:
+        json.dump(data, project_file, indent=2)
+
+
+def read_project_file(path):
+    with open(path, "r", encoding="utf-8") as project_file:
+        return parse_project_data(json.load(project_file))
+
+
+def write_csv_file(path, rows):
+    with open(path, "w", encoding="utf-8-sig", newline="") as output:
+        csv.writer(output).writerows(rows)
+
+
+def _column_name(index):
+    name = ""
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        name = chr(65 + remainder) + name
+    return name
+
+
+def _worksheet_xml(rows):
+    worksheet = ET.Element(f"{{{SPREADSHEET_NS}}}worksheet")
+    sheet_data = ET.SubElement(worksheet, f"{{{SPREADSHEET_NS}}}sheetData")
+    for row_index, values in enumerate(rows, start=1):
+        row_element = ET.SubElement(
+            sheet_data, f"{{{SPREADSHEET_NS}}}row", {"r": str(row_index)}
+        )
+        for column_index, value in enumerate(values, start=1):
+            if value is None:
+                continue
+            cell = ET.SubElement(
+                row_element,
+                f"{{{SPREADSHEET_NS}}}c",
+                {"r": f"{_column_name(column_index)}{row_index}"},
+            )
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                cell.set("t", "inlineStr")
+                inline_string = ET.SubElement(cell, f"{{{SPREADSHEET_NS}}}is")
+                text = ET.SubElement(inline_string, f"{{{SPREADSHEET_NS}}}t")
+                text.text = str(value)
+            else:
+                if isinstance(value, float) and not math.isfinite(value):
+                    raise ValueError("Spreadsheet values must be finite numbers.")
+                number = ET.SubElement(cell, f"{{{SPREADSHEET_NS}}}v")
+                number.text = format(value, ".15g") if isinstance(value, float) else str(value)
+    return ET.tostring(worksheet, encoding="utf-8", xml_declaration=True)
+
+
+def write_xlsx_file(path, rows):
+    ET.register_namespace("", SPREADSHEET_NS)
+    ET.register_namespace("r", OFFICE_REL_NS)
+
+    content_types = ET.Element(f"{{{CONTENT_TYPES_NS}}}Types")
+    ET.SubElement(content_types, f"{{{CONTENT_TYPES_NS}}}Default", {
+        "Extension": "rels",
+        "ContentType": "application/vnd.openxmlformats-package.relationships+xml",
+    })
+    ET.SubElement(content_types, f"{{{CONTENT_TYPES_NS}}}Default", {
+        "Extension": "xml",
+        "ContentType": "application/xml",
+    })
+    ET.SubElement(content_types, f"{{{CONTENT_TYPES_NS}}}Override", {
+        "PartName": "/xl/workbook.xml",
+        "ContentType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+    })
+    ET.SubElement(content_types, f"{{{CONTENT_TYPES_NS}}}Override", {
+        "PartName": "/xl/worksheets/sheet1.xml",
+        "ContentType": "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml",
+    })
+
+    package_relationships = ET.Element(f"{{{PACKAGE_REL_NS}}}Relationships")
+    ET.SubElement(package_relationships, f"{{{PACKAGE_REL_NS}}}Relationship", {
+        "Id": "rId1",
+        "Type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
+        "Target": "xl/workbook.xml",
+    })
+
+    workbook = ET.Element(f"{{{SPREADSHEET_NS}}}workbook")
+    sheets = ET.SubElement(workbook, f"{{{SPREADSHEET_NS}}}sheets")
+    ET.SubElement(sheets, f"{{{SPREADSHEET_NS}}}sheet", {
+        "name": "Results",
+        "sheetId": "1",
+        f"{{{OFFICE_REL_NS}}}id": "rId1",
+    })
+
+    workbook_relationships = ET.Element(f"{{{PACKAGE_REL_NS}}}Relationships")
+    ET.SubElement(workbook_relationships, f"{{{PACKAGE_REL_NS}}}Relationship", {
+        "Id": "rId1",
+        "Type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet",
+        "Target": "worksheets/sheet1.xml",
+    })
+
+    parts = {
+        "[Content_Types].xml": ET.tostring(content_types, encoding="utf-8", xml_declaration=True),
+        "_rels/.rels": ET.tostring(
+            package_relationships, encoding="utf-8", xml_declaration=True
+        ),
+        "xl/workbook.xml": ET.tostring(workbook, encoding="utf-8", xml_declaration=True),
+        "xl/_rels/workbook.xml.rels": ET.tostring(
+            workbook_relationships, encoding="utf-8", xml_declaration=True
+        ),
+        "xl/worksheets/sheet1.xml": _worksheet_xml(rows),
+    }
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as workbook_file:
+        for name, content in parts.items():
+            workbook_file.writestr(name, content)
 
 
 @dataclass
@@ -95,16 +299,21 @@ class ShakeDownApp:
         self.earthquake_displacement = 0.0
         self.drop_block: Optional[DropBlock] = None
         self.drop_height = 2.0
+        self.last_drop_height: Optional[float] = None
+        self.drop_measured_time: Optional[float] = None
         self.motion_tracking = False
+        self.motion_measurement: Optional[dict[str, float]] = None
         self.table_motion_start = 0.0
         self.table_previous_sign = 0
         self.table_half_cycles = 0
         self.table_min = 0.0
         self.table_max = 0.0
         self.last_frame = 0.0
+        self.current_project_path: Optional[str] = None
 
         self.configure_styles()
         self.build_ui()
+        self.build_file_menu()
         self.canvas.bind("<Button-1>", self.on_canvas_click)
         self.canvas.bind("<B1-Motion>", self.on_canvas_drag)
         self.canvas.bind("<ButtonRelease-1>", self.on_canvas_release)
@@ -126,6 +335,194 @@ class ShakeDownApp:
                         padding=(10, 7), foreground="white", background="#ed7a35")
         style.map("Primary.TButton", background=[("active", "#b75424")])
         style.configure("Secondary.TButton", padding=(8, 7))
+
+    def build_file_menu(self):
+        modifier = "⌘" if self.root.tk.call("tk", "windowingsystem") == "aqua" else "Ctrl"
+        menu_bar = tk.Menu(self.root)
+        file_menu = tk.Menu(menu_bar, tearoff=False)
+        file_menu.add_command(label="Open Project...", command=self.open_project,
+                              accelerator=f"{modifier}+O")
+        file_menu.add_command(label="Save Project", command=self.save_project,
+                              accelerator=f"{modifier}+S")
+        file_menu.add_command(label="Save Project As...", command=self.save_project_as)
+        file_menu.add_separator()
+        file_menu.add_command(
+            label="Export Results as CSV...",
+            command=lambda: self.export_results("csv"),
+        )
+        file_menu.add_command(
+            label="Export Results as Excel...",
+            command=lambda: self.export_results("xlsx"),
+        )
+        menu_bar.add_cascade(label="File", menu=file_menu)
+        self.root.configure(menu=menu_bar)
+        if modifier == "⌘":
+            self.root.bind("<Command-o>", self.open_project)
+            self.root.bind("<Command-s>", self.save_project)
+        else:
+            self.root.bind("<Control-o>", self.open_project)
+            self.root.bind("<Control-s>", self.save_project)
+
+    def save_project(self, _event=None):
+        if self.running:
+            messagebox.showwarning(
+                "Test in progress", "Pause the test before saving a project.", parent=self.root
+            )
+            return
+        if self.current_project_path:
+            self.write_project(self.current_project_path)
+        else:
+            self.save_project_as()
+
+    def save_project_as(self, _event=None):
+        if self.running:
+            messagebox.showwarning(
+                "Test in progress", "Pause the test before saving a project.", parent=self.root
+            )
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Save Project",
+            defaultextension=".json",
+            filetypes=[("Shake-Down project (*.json)", "*.json"), ("All files", "*.*")],
+        )
+        if path:
+            self.write_project(path)
+
+    def write_project(self, path):
+        try:
+            data = make_project_data(
+                self.pieces,
+                self.amplitude_var.get(),
+                self.frequency_var.get(),
+                self.motion_var.get(),
+                self.drop_height_var.get(),
+            )
+            write_project_file(path, data)
+        except (OSError, TypeError, ValueError, tk.TclError) as error:
+            messagebox.showerror("Could not save project", str(error), parent=self.root)
+            return
+        self.current_project_path = str(path)
+        self.root.title(f"Earthquake Shake-Down — {Path(path).name}")
+
+    def open_project(self, _event=None):
+        if self.running:
+            messagebox.showwarning(
+                "Test in progress", "Pause the test before opening a project.", parent=self.root
+            )
+            return
+        path = filedialog.askopenfilename(
+            parent=self.root,
+            title="Open Project",
+            filetypes=[("Shake-Down project (*.json)", "*.json"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            pieces, settings = read_project_file(path)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Could not open project", str(error), parent=self.root)
+            return
+
+        self.clear()
+        self.pieces = pieces
+        self.drop_height = settings["drop_height"]
+        self.amplitude_var.set(settings["amplitude"])
+        self.frequency_var.set(settings["frequency"])
+        self.motion_var.set(settings["motion_mode"])
+        self.drop_height_var.set(settings["drop_height"])
+        self.motion_changed()
+        self.update_drop_expected()
+        self.rebuild_joints()
+        self.update_inventory()
+        self.draw_scene()
+        self.current_project_path = str(path)
+        self.root.title(f"Earthquake Shake-Down — {Path(path).name}")
+
+    def export_results(self, file_format):
+        if file_format == "csv":
+            extension = ".csv"
+            file_type = ("CSV file (*.csv)", "*.csv")
+        elif file_format == "xlsx":
+            extension = ".xlsx"
+            file_type = ("Excel workbook (*.xlsx)", "*.xlsx")
+        else:
+            raise ValueError(f"Unsupported export format: {file_format}")
+
+        path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Export Results",
+            defaultextension=extension,
+            filetypes=[file_type, ("All files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            rows = self.get_export_rows()
+            if file_format == "csv":
+                write_csv_file(path, rows)
+            else:
+                write_xlsx_file(path, rows)
+        except (OSError, ValueError, csv.Error, tk.TclError) as error:
+            messagebox.showerror("Could not export results", str(error), parent=self.root)
+            return
+        messagebox.showinfo("Results exported", f"Results saved to:\n{path}", parent=self.root)
+
+    def get_export_rows(self):
+        piece_counts = {kind: 0 for kind in PIECE_TYPES}
+        total_cost = 0
+        for piece in self.pieces:
+            piece_counts[piece.kind] += 1
+            total_cost += PIECE_TYPES[piece.kind]["price"]
+        inventory = ", ".join(
+            f"{PIECE_TYPES[kind]['name']}: {count}"
+            for kind, count in piece_counts.items()
+            if count
+        ) or "No pieces"
+        measured_drop_height = (
+            self.last_drop_height
+            if self.last_drop_height is not None
+            else self.drop_height_var.get()
+        )
+
+        rows = [
+            ["Category", "Field", "Value", "Unit"],
+            ["Project", "Piece count", len(self.pieces), "pieces"],
+            ["Project", "Piece inventory", inventory, ""],
+            ["Project", "Total cost", total_cost, "USD"],
+            ["Test settings", "Motion mode", self.motion_var.get(), ""],
+            ["Test settings", "Amplitude", self.amplitude_var.get(), "m"],
+            ["Test settings", "Frequency", self.frequency_var.get(), "Hz"],
+            ["Test settings", "Drop-test height", self.drop_height_var.get(), "m"],
+            ["Test results", "Status", self.result_labels["Status"].cget("text"), ""],
+            ["Test results", "Elapsed time", self.elapsed, "s"],
+            ["Test results", "Strongest survived", self.strongest_survived or "", "m/s^2"],
+            ["Test results", "Broken joints", self.broken_joint_count, "joints"],
+            ["Test results", "Floor touching ground", "Yes" if self.floor_touching else "No", ""],
+            ["Drop validation", "Measured test height",
+             self.last_drop_height if self.last_drop_height is not None else "", "m"],
+            ["Drop validation", "Calculated fall time",
+             math.sqrt(2 * measured_drop_height / G), "s"],
+            ["Drop validation", "Measured fall time",
+             self.drop_measured_time if self.drop_measured_time is not None else "", "s"],
+            ["Drop validation", "Status", self.drop_status_label.cget("text"), ""],
+        ]
+        if self.motion_measurement is None:
+            rows.extend([
+                ["Motion validation", "Measured amplitude", "", "m"],
+                ["Motion validation", "Measured frequency", "", "Hz"],
+                ["Motion validation", "10-cycle duration", "", "s"],
+            ])
+        else:
+            rows.extend([
+                ["Motion validation", "Measured amplitude",
+                 self.motion_measurement["amplitude"], "m"],
+                ["Motion validation", "Measured frequency",
+                 self.motion_measurement["frequency"], "Hz"],
+                ["Motion validation", "10-cycle duration",
+                 self.motion_measurement["duration"], "s"],
+            ])
+        return rows
 
     def build_ui(self):
         root_frame = tk.Frame(self.root, bg="#f4f1e7")
@@ -555,12 +952,14 @@ class ShakeDownApp:
         except (tk.TclError, ValueError):
             height = 2.0
         self.drop_height = height
+        self.last_drop_height = height
         ground = self.ground_y()
         impact_y = ground - 18
         release_y = impact_y - height * PIXELS_PER_METER
         started_at = float(self.root.tk.call("clock", "milliseconds")) / 1000
         self.drop_block = DropBlock(self.get_canvas_size()[0] / 2,
                                     release_y, release_y, impact_y, started_at)
+        self.drop_measured_time = None
         self.drop_measured_label.configure(text="Measured: —")
         self.drop_status_label.configure(text="Block released.")
         self.draw_scene()
@@ -596,6 +995,7 @@ class ShakeDownApp:
             piece.dynamic = True
         self.broken_joint_count = 0
         self.floor_touching = False
+        self.motion_measurement = None
         self.elapsed = 0.0
         self.acceleration_history = []
         self.earthquake_velocity = 0.0
@@ -659,7 +1059,12 @@ class ShakeDownApp:
         self.floor_touching = False
         self.acceleration_history = []
         self.drop_block = None
+        self.last_drop_height = None
+        self.drop_measured_time = None
+        self.motion_measurement = None
         self.motion_tracking = False
+        self.current_project_path = None
+        self.root.title("Earthquake Shake-Down")
         self.start_button.configure(text="Start test")
         self.status_label.configure(text="Stopped · Ready to build")
         self.result_labels["Status"].configure(text="Ready to build")
@@ -723,6 +1128,7 @@ class ShakeDownApp:
             )
             if block.y >= block.impact_y:
                 measured = elapsed
+                self.drop_measured_time = measured
                 expected = math.sqrt(2 * self.drop_height / G)
                 difference = measured - expected
                 tolerance = 0.12
@@ -760,6 +1166,11 @@ class ShakeDownApp:
                         measured_time = now - self.table_motion_start
                         measured_amplitude = (self.table_max - self.table_min) / 2 / PIXELS_PER_METER
                         measured_frequency = 10 / measured_time
+                        self.motion_measurement = {
+                            "amplitude": measured_amplitude,
+                            "frequency": measured_frequency,
+                            "duration": measured_time,
+                        }
                         self.motion_measure_label.configure(
                             text=f"Amplitude: {measured_amplitude:.3f} m  "
                                  f"Frequency: {measured_frequency:.3f} Hz\n"

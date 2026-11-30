@@ -23,6 +23,8 @@
 - Use Tkinter's event loop and scheduled callbacks to advance and redraw the physics simulation.
 - Keep physics state, UI state, and drawing separate enough that UI widgets do not perform simulation calculations directly.
 - Provide clear placement, test, reset, and stop actions in the control panel.
+- Provide native project-file actions to save and reopen piece layouts and shake-test settings across sessions.
+- Export test summaries in CSV and Excel workbook formats.
 
 ## Calculations
 - Use a 2D rigid-body physics implementation in Python to simulate gravity, collisions, and tower collapse.
@@ -45,6 +47,8 @@
 - A visual indication of broken joints and whether a floor touched the ground.
 - The tower's total cost, in dollars.
 - The strongest shaking the tower survived, shown as peak acceleration in m/s².
+- Project files preserve each piece's type, position, and orientation plus the shake and drop-test settings.
+- Result exports include the selected settings, piece inventory and cost, test status, elapsed time, survival score, joint and floor-contact outcomes, and available validation measurements.
 
 ## Look and feel
 - Use a clean, game-like Tkinter layout with clear labels and readable text.
@@ -63,9 +67,9 @@
 - Display measured and calculated values so the user can compare them.
 - A building piece placed 8 squares (4 m) above the floor falls in approximately 0.9 seconds; the drop result should be within the app's stated measurement tolerance.
 - Mark broken joints visibly and show floor contact as a distinct failure state.
+- Saving and reopening a project restores its pieces and settings; CSV and Excel exports contain readable result data.
 
 ### Validation Results
-
 | Validation case | Expected | Result | Status |
 |---|---|---|---|
 | 4 m drop test | `0.903 s` from `t = sqrt(2h/g)` | `0.912 s` actual elapsed time; within the `0.12 s` tolerance | Pass |
@@ -82,7 +86,7 @@ Results were measured by running the desktop app's Tkinter code paths with a det
 - The app will not provide advanced structural-analysis results or predict real-world structural performance beyond the 2D physics simulation.
 - The app will use fixed building-piece types and assigned costs; it will not support user-defined materials or cost models.
 - The app will include only built-in earthquake records and will not support importing, recording, editing, or uploading earthquake data.
-- The app will not provide user accounts, multiplayer, leaderboards, cloud storage, or saved projects across sessions.
+- The app will not provide user accounts, multiplayer, leaderboards, cloud storage, or online/shared projects.
 - The app will not connect to physical shake-table equipment or use device sensors.
 - The app will not include 3D graphics, sound effects, or cinematic presentation.
 - The app will not require a web server, HTML rendering, JavaScript, or an internet connection.
@@ -111,3 +115,7 @@ Results were measured by running the desktop app's Tkinter code paths with a det
 - Request: Build stage 5 only: complete the validation and polish described in the spec.
 - Changed: Added drop-test controls and hand-calculation comparison, 10-cycle table motion measurement outputs, broken-joint visual output, and small-screen validation layout.
 - Works: Static structure and local HTTP checks passed. Browser interaction for drop, 10-cycle, and joint behavior remains to be checked by the user.
+
+- Request: Add desktop project saving/opening and CSV or Excel result exports.
+- Changed: Added JSON project files for piece layouts and settings, plus CSV and standard-library-generated `.xlsx` exports from the File menu.
+- Works: Project file round-trip, CSV content, and `.xlsx` workbook structure and values pass regression tests; Tkinter window interaction was not visually tested.
