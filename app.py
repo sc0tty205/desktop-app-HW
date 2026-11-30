@@ -6,7 +6,9 @@ from typing import Optional
 
 
 G = 9.81
-PIXELS_PER_METER = 50
+GRID_SPACING = 20
+METERS_PER_GRID_SQUARE = 0.5
+PIXELS_PER_METER = GRID_SPACING / METERS_PER_GRID_SQUARE
 EARTHQUAKE_RECORD = [
     0.00, 0.08, 0.16, 0.31, 0.48, 0.62, 0.74, 0.82,
     0.71, 0.55, 0.38, 0.21, -0.04, -0.29, -0.51, -0.68,
@@ -57,7 +59,8 @@ class Joint:
 class DropBlock:
     x: float
     y: float
-    vy: float
+    start_y: float
+    impact_y: float
     started_at: float
 
 
@@ -148,7 +151,11 @@ class ShakeDownApp:
         canvas_header = ttk.Frame(left_inner, style="Card.TFrame")
         canvas_header.pack(fill="x")
         ttk.Label(canvas_header, text="Tower and shake table", style="Heading.TLabel").pack(side="left")
-        ttk.Label(canvas_header, text="Scale: 1 square = 0.5 m", style="Muted.TLabel").pack(side="right")
+        ttk.Label(
+            canvas_header,
+            text=f"Scale: 1 square = {METERS_PER_GRID_SQUARE:g} m",
+            style="Muted.TLabel",
+        ).pack(side="right")
 
         self.canvas = tk.Canvas(left_inner, height=470, bg="#edf5f3",
                                 highlightthickness=1, highlightbackground="#bed0d1")
@@ -302,12 +309,14 @@ class ShakeDownApp:
         width, height = self.get_canvas_size()
         self.table_x, self.table_y, self.table_width = self.table_geometry()
 
-        self.canvas.create_text(12, 12, text="Scale: 1 square = 0.5 m",
-                                anchor="nw", fill="#647789", font=("TkDefaultFont", 8))
+        self.canvas.create_text(
+            12, 12, text=f"Scale: 1 square = {METERS_PER_GRID_SQUARE:g} m",
+            anchor="nw", fill="#647789", font=("TkDefaultFont", 8),
+        )
         grid_color = "#dde9e7"
-        for x in range(20, int(width), 20):
+        for x in range(GRID_SPACING, int(width), GRID_SPACING):
             self.canvas.create_line(x, 0, x, height - 35, fill=grid_color)
-        for y in range(20, int(height - 35), 20):
+        for y in range(GRID_SPACING, int(height - 35), GRID_SPACING):
             self.canvas.create_line(0, y, width, y, fill=grid_color)
 
         left = self.table_x - self.table_width / 2
@@ -393,10 +402,10 @@ class ShakeDownApp:
         details = PIECE_TYPES[self.selected_kind]
         x = max(left + details["width"] / 2,
                 min(right - details["width"] / 2,
-                    round(event.x / 16) * 16))
+                    round(event.x / GRID_SPACING) * GRID_SPACING))
         y = max(36 + details["height"] / 2,
                 min(table_y - details["height"] / 2,
-                    round(event.y / 16) * 16))
+                    round(event.y / GRID_SPACING) * GRID_SPACING))
         candidate = Piece(self.selected_kind, x, y)
         if self.piece_overlaps(candidate):
             self.result_labels["Status"].configure(text="Pieces cannot overlap")
@@ -532,12 +541,12 @@ class ShakeDownApp:
         except (tk.TclError, ValueError):
             height = 2.0
         self.drop_height = height
-        _, height_px = self.get_canvas_size()
         ground = self.ground_y()
-        release_y = max(70, ground - height * PIXELS_PER_METER - 10)
+        impact_y = ground - 18
+        release_y = impact_y - height * PIXELS_PER_METER
         started_at = float(self.root.tk.call("clock", "milliseconds")) / 1000
         self.drop_block = DropBlock(self.get_canvas_size()[0] / 2,
-                                    release_y, 0.0, started_at)
+                                    release_y, release_y, impact_y, started_at)
         self.drop_measured_label.configure(text="Measured: —")
         self.drop_status_label.configure(text="Block released.")
         self.draw_scene()
@@ -692,10 +701,16 @@ class ShakeDownApp:
 
         if self.drop_block:
             block = self.drop_block
-            block.vy += G * PIXELS_PER_METER * dt
-            block.y += block.vy * dt
-            if block.y + 10 >= self.ground_y() - 8:
-                measured = now - block.started_at
+            elapsed = max(0.0, now - block.started_at)
+            acceleration = G * PIXELS_PER_METER
+            block.y = min(
+                block.start_y + 0.5 * acceleration * elapsed ** 2,
+                block.impact_y,
+            )
+            if block.y >= block.impact_y:
+                measured = math.sqrt(
+                    2 * (block.impact_y - block.start_y) / acceleration
+                )
                 expected = math.sqrt(2 * self.drop_height / G)
                 difference = measured - expected
                 tolerance = 0.12
